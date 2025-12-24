@@ -1,0 +1,222 @@
+import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/esm/index.js";
+
+const SUPABASE_URL = "https://cegqimrbiroxqhwdglcl.supabase.co";
+const SUPABASE_KEY = "sb_publishable_UMx7ffw5qhp7zfhzPKPUEA_GBV6XYdl";
+const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
+
+/* =======================
+   GLOBAL VARIABLES
+======================= */
+let me, code, isHost = false;
+let gameData = {};
+let roleSeen = false;
+let voteSubmitted = false;
+
+/* =======================
+   ANONYMOUS LOGIN
+======================= */
+async function signInAnonymous() {
+  const email = `guest${Date.now()}@example.com`;
+  const password = Math.random().toString(36).slice(2);
+  const { data, error } = await supabase.auth.signUp({ email, password });
+  if (error) console.error(error);
+  me = data.user.id;
+}
+signInAnonymous();
+
+/* =======================
+   CREATE GAME
+======================= */
+window.createGame = async () => {
+  const name = document.getElementById("name").value.trim();
+  const pass = document.getElementById("password").value.trim();
+  if (!name) return alert("Enter a name");
+
+  code = Math.random().toString(36).substr(2, 5).toUpperCase();
+  isHost = true;
+
+  await supabase.from('games').insert([{
+    code: code,
+    host: me,
+    phase: "lobby",
+    password: pass || "",
+    timer: 30,
+    votes: {},
+    chat: {},
+    players: { [me]: { name: name, alive:true, role:"" } },
+    ranked: true,
+    skins: {}
+  }]);
+
+  enterLobby();
+  listenGame(code);
+};
+
+/* =======================
+   JOIN GAME
+======================= */
+window.joinGame = async () => {
+  code = document.getElementById("joinCode").value.trim().toUpperCase();
+  const { data: games } = await supabase.from('games').select().eq('code', code);
+  if (!games || games.length === 0) return alert("Game not found");
+  const game = games[0];
+  const name = document.getElementById("name").value.trim() || "Player";
+  if (game.password && game.password !== document.getElementById("password").value) return alert("Wrong password");
+
+  await supabase.from('games').update({
+    [`players.${me}`]: { name: name, alive:true, role:"" }
+  }).eq('code', code);
+
+  enterLobby();
+  listenGame(code);
+};
+
+/* =======================
+   LISTEN GAME (Realtime)
+======================= */
+async function listenGame(code){
+  supabase.from(`games:code=eq.${code}`)
+           .on('UPDATE', payload => {
+             gameData = payload.new;
+             renderGame(gameData);
+           })
+           .subscribe();
+}
+
+/* =======================
+   ENTER LOBBY
+======================= */
+function enterLobby(){
+  document.getElementById("landing").classList.add("hidden");
+  document.getElementById("gameScreen").classList.remove("hidden");
+  renderPublicLobby();
+}
+
+/* =======================
+   PUBLIC LOBBY
+======================= */
+async function renderPublicLobby(){
+  const { data: games } = await supabase.from('games').select();
+  const publicLobby = document.getElementById("publicLobby");
+  publicLobby.innerHTML = "";
+  if(!games) return;
+  games.forEach(g => {
+    if(g.phase === "lobby"){
+      const div = document.createElement("div");
+      div.textContent = `${g.code} (${Object.keys(g.players).length} players)`;
+      const btn = document.createElement("button");
+      btn.textContent = "Join";
+      btn.onclick = () => { document.getElementById("joinCode").value = g.code; joinGame(); };
+      div.appendChild(btn);
+      publicLobby.appendChild(div);
+    }
+  });
+}
+
+/* =======================
+   ROLE ASSIGNMENT (simple example)
+======================= */
+async function assignRoles() {
+  if(!isHost) return;
+  const players = Object.keys(gameData.players);
+  const roles = ["wolf","villager","villager","seer"]; // example roles
+  for(let i=0;i<players.length;i++){
+    const playerId = players[i];
+    const role = roles[i % roles.length];
+    await supabase.from('games').update({
+      [`players.${playerId}.role`]: role
+    }).eq('code', code);
+  }
+}
+
+/* =======================
+   RENDER GAME
+======================= */
+function renderGame(game){
+  document.getElementById("phase").textContent = game.phase.toUpperCase();
+  document.getElementById("timer").textContent = "Time: "+game.timer;
+
+  const playersDiv = document.getElementById("players");
+  playersDiv.innerHTML = "";
+  Object.entries(game.players).forEach(([uid,p]) => {
+    const div = document.createElement("div");
+    div.textContent = p.name + (p.alive?"":" 💀");
+    playersDiv.appendChild(div);
+  });
+
+  if(game.players[me]?.role && !roleSeen){
+    document.getElementById("roleText").textContent = game.players[me].role.toUpperCase();
+    document.getElementById("roleScreen").classList.remove("hidden");
+    roleSeen = true;
+  }
+
+  const chatLog = document.getElementById("chatLog");
+  chatLog.innerHTML = "";
+  Object.values(game.chat || {}).forEach(msg => {
+    const div = document.createElement("div");
+    div.textContent = msg;
+    chatLog.appendChild(div);
+  });
+}
+
+/* =======================
+   ROLE SCREEN
+======================= */
+window.hideRole = () => document.getElementById("roleScreen").classList.add("hidden");
+
+/* =======================
+   CHAT
+======================= */
+window.sendChat = async () => {
+  const msgInput = document.getElementById("chatMsg");
+  const msg = msgInput.value.trim();
+  if(!msg) return;
+  await supabase.from('games').update({
+    [`chat.${Date.now()}`]: msg
+  }).eq('code', code);
+  msgInput.value = "";
+};
+
+/* =======================
+   VOTING
+======================= */
+window.votePlayer = async (playerId) => {
+  if(voteSubmitted) return alert("You already voted");
+  await supabase.from('games').update({
+    [`votes.${me}`]: playerId
+  }).eq('code', code);
+  voteSubmitted = true;
+};
+
+/* =======================
+   OFFLINE / ONLINE STATUS
+======================= */
+window.addEventListener("offline", () => {
+  const banner = document.getElementById("statusBanner");
+  banner.textContent = "Offline – reconnecting";
+  banner.classList.remove("hidden");
+});
+
+window.addEventListener("online", () => {
+  const banner = document.getElementById("statusBanner");
+  banner.textContent = "Reconnected";
+  banner.style.background = "#060";
+  setTimeout(() => banner.classList.add("hidden"), 2000);
+});
+
+/* =======================
+   SKINS & ELO
+======================= */
+async function updateSkin(skinName){
+  await supabase.from('games').update({
+    [`skins.${me}`]: skinName
+  }).eq('code', code);
+}
+
+async function updateELO(change){
+  if(!gameData.ranked) return;
+  const currentELO = gameData.players[me].elo || 1000;
+  await supabase.from('games').update({
+    [`players.${me}.elo`]: currentELO + change
+  }).eq('code', code);
+}
